@@ -160,7 +160,6 @@ const checkAndSendAlert = async (budget, email) => {
 
 exports.createBudget = async (req, res) => {
   try {
-    const { upgradePrompt } = require('../utils/subscription');
     const {
       email, category, limitAmount,
       period = 'monthly', monthYear,
@@ -190,14 +189,6 @@ exports.createBudget = async (req, res) => {
         code: 'DUPLICATE_BUDGET',
         existingBudgetId: existing._id,
       });
-    }
-
-    if (alertsEnabled) {
-      const user = await User.findOne({ email: normalizedEmail });
-      if (!user || !user.isPremium) {
-        const prompt = upgradePrompt(user);
-        return res.status(402).json({ ok: false, upgrade: true, message: prompt.message });
-      }
     }
 
     const spent = await calculateSpent(normalizedEmail, category, periodKey, period);
@@ -273,7 +264,6 @@ exports.getBudgets = async (req, res) => {
 
 exports.updateBudget = async (req, res) => {
   try {
-    const { upgradePrompt } = require('../utils/subscription');
     const { id } = req.params;
     const { limitAmount, alertThreshold, alertsEnabled, period } = req.body;
 
@@ -295,13 +285,6 @@ exports.updateBudget = async (req, res) => {
     }
 
     if (alertsEnabled !== undefined) {
-      if (alertsEnabled) {
-        const user = await User.findOne({ email: budget.email });
-        if (!user || !user.isPremium) {
-          const prompt = upgradePrompt(user);
-          return res.status(402).json({ ok: false, upgrade: true, message: prompt.message });
-        }
-      }
       budget.alertsEnabled = alertsEnabled;
       if (alertsEnabled) budget.alertSent = false;
     }
