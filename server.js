@@ -52,8 +52,8 @@ const startServer = async () => {
   try {
     await connectDB();
     console.log("MongoDB Connected");
-    app.listen(PORT, "127.0.0.1", () => {
-      console.log(`Server running at http://localhost:${PORT}`);
+    app.listen(PORT, "0.0.0.0", () => {
+      console.log(`Server running at http://0.0.0.0:${PORT}`);
     });
   } catch (error) {
     console.error("Startup Failed:", error.message);
