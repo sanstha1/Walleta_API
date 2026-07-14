@@ -20,42 +20,59 @@ const getUserByEmail = async (email) => {
       return { uid: null, fcmToken: null };
     }
     return {
-      uid:      user.firebaseUid ?? null,
-      fcmToken: user.fcmToken    ?? null,
+      uid: user.firebaseUid ?? null,
+      fcmToken: user.fcmToken ?? null,
     };
   } catch (err) {
     return { uid: null, fcmToken: null };
   }
 };
 
-const checkAndSendBudgetAlert = async (budget, newSpent, email) => {
-  if (!budget.alertsEnabled) return;
-  if (budget.alertSent) return;
+const saveNotificationToFirestore = async (uid, notificationData) => {
+  if (!uid) return;
+  try {
+    await db.collection('notifications').doc(uid).collection('items').add({
+      ...notificationData,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  } catch (err) {
+    console.error('[Firestore] Failed to save notification:', err.message);
+  }
+};
+
+const checkAndSendBudgetAlert = async (budget, newSpent, email, sendPush = true) => {
+  if (!budget.alertsEnabled || budget.alertSent) return;
 
   const threshold = (budget.alertThreshold / 100) * budget.limitAmount;
 
   if (newSpent >= threshold) {
     const budgetType = budget.category ? `${budget.category} category` : 'overall';
     const percentageUsed = Math.round((newSpent / budget.limitAmount) * 100);
+    const { uid, fcmToken } = await getUserByEmail(email);
 
-    const { fcmToken } = await getUserByEmail(email);
+    const notificationData = {
+      type: 'budget_alert',
+      title: '💰 Budget Alert!',
+      body: `You've used ${percentageUsed}% of your ${budgetType} budget (Rs. ${newSpent.toFixed(2)} of Rs. ${budget.limitAmount})`,
+      isRead: false,
+      metadata: {
+        budgetId: budget._id.toString(),
+        category: budget.category || 'overall',
+        spent: String(newSpent),
+        limit: String(budget.limitAmount),
+      },
+    };
 
-    if (fcmToken) {
+    await saveNotificationToFirestore(uid, notificationData);
+
+    if (sendPush && fcmToken) {
       try {
         await sendNotification({
           token: fcmToken,
-          type: 'budget_alert',
-          title: '💰 Budget Alert!',
-          body: `You've used ${percentageUsed}% of your ${budgetType} budget (Rs. ${newSpent.toFixed(2)} of Rs. ${budget.limitAmount})`,
-          metadata: {
-            budgetId: budget._id.toString(),
-            category: budget.category || 'overall',
-            spent:    String(newSpent),
-            limit:    String(budget.limitAmount),
-          },
+          ...notificationData,
         });
       } catch (notifErr) {
-        console.error('[BudgetAlert] sendNotification failed:', notifErr.message);
+        console.error('[BudgetAlert] FCM failed:', notifErr.message);
       }
     }
 
@@ -73,8 +90,21 @@ const resetAlertSentIfNewMonth = async (budget, currentMonthYear) => {
   return budget.toObject();
 };
 
-const updateBudgetsForTransaction = async (email, category, amount, isIncome) => {
-  if (isIncome) return;
+const updateBudgetsForTransaction = async (email, category, amount, isIncome, transactionNotification) => {
+  if (isIncome) {
+    const { fcmToken } = await getUserByEmail(email);
+    if (fcmToken && transactionNotification) {
+      try {
+        await sendNotification({
+          token: fcmToken,
+          ...transactionNotification,
+        });
+      } catch (err) {
+        console.error('[Income Notification] FCM failed:', err.message);
+      }
+    }
+    return;
+  }
 
   const normalizedEmail = email.toLowerCase().trim();
   const budgetMonth = getCurrentMonthYear();
@@ -88,7 +118,6 @@ const updateBudgetsForTransaction = async (email, category, amount, isIncome) =>
 
     if (overallBudget) {
       const freshOverall = await resetAlertSentIfNewMonth(overallBudget, budgetMonth);
-
       const result = await Budget.findByIdAndUpdate(
         overallBudget._id,
         {
@@ -97,8 +126,7 @@ const updateBudgetsForTransaction = async (email, category, amount, isIncome) =>
         },
         { new: true }
       );
-
-      await checkAndSendBudgetAlert(freshOverall, result.spent, normalizedEmail);
+      await checkAndSendBudgetAlert(freshOverall, result.spent, normalizedEmail, false);
     }
 
     const categoryBudget = await Budget.findOne({
@@ -109,7 +137,6 @@ const updateBudgetsForTransaction = async (email, category, amount, isIncome) =>
 
     if (categoryBudget) {
       const freshCategory = await resetAlertSentIfNewMonth(categoryBudget, budgetMonth);
-
       const result = await Budget.findByIdAndUpdate(
         categoryBudget._id,
         {
@@ -118,8 +145,19 @@ const updateBudgetsForTransaction = async (email, category, amount, isIncome) =>
         },
         { new: true }
       );
+      await checkAndSendBudgetAlert(freshCategory, result.spent, normalizedEmail, false);
+    }
 
-      await checkAndSendBudgetAlert(freshCategory, result.spent, normalizedEmail);
+    const { fcmToken } = await getUserByEmail(email);
+    if (fcmToken && transactionNotification) {
+      try {
+        await sendNotification({
+          token: fcmToken,
+          ...transactionNotification,
+        });
+      } catch (err) {
+        console.error('[Transaction Push] FCM failed:', err.message);
+      }
     }
   } catch (error) {
     console.error('[updateBudgets] Error:', error.message);
@@ -141,31 +179,26 @@ exports.addTransaction = async (req, res) => {
     });
 
     const savedTransaction = await newTransaction.save();
+    const { uid } = await getUserByEmail(normalizedEmail);
 
-    const { uid, fcmToken } = await getUserByEmail(normalizedEmail);
+    const prefix = isIncome ? '💰 Income' : ' Expense';
+    const sign = isIncome ? '+' : '-';
 
-    const prefix = isIncome ? '💰 Income' : '💸 Expense';
-    const sign   = isIncome ? '+' : '-';
+    const notificationData = {
+      type: 'transaction',
+      title: `${prefix} Added`,
+      body: `${emoji ?? ''} ${title} — ${sign}Rs. ${amount}`.trim(),
+      isRead: false,
+      metadata: {
+        transactionId: savedTransaction._id.toString(),
+        category,
+        amount: String(amount),
+        isIncome: String(isIncome),
+      },
+    };
 
-    try {
-      await sendNotification({
-        userId:   uid,
-        token:    fcmToken,
-        type:     'transaction',
-        title:    `${prefix} Added`,
-        body:     `${emoji ?? ''} ${title} — ${sign}Rs. ${amount}`.trim(),
-        metadata: {
-          transactionId: savedTransaction._id.toString(),
-          category,
-          amount:   String(amount),
-          isIncome: String(isIncome),
-        },
-      });
-    } catch (notifErr) {
-      console.error('[addTransaction] notification failed:', notifErr.message);
-    }
-
-    await updateBudgetsForTransaction(normalizedEmail, category, amount, isIncome);
+    await saveNotificationToFirestore(uid, notificationData);
+    await updateBudgetsForTransaction(normalizedEmail, category, amount, isIncome, notificationData);
 
     res.status(201).json(savedTransaction);
   } catch (error) {
