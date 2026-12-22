@@ -1,3 +1,4 @@
+```json
 {
   "name": "walleta-backend",
   "version": "1.0.0",
@@ -5,8 +6,8 @@
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
-    "dev": "node init && nodemon server.js",
-    "start": "node init && node server.js"
+    "dev": "nodemon server.js",
+    "start": "node server.js"
   },
   "dependencies": {
     "axios": "^1.16.1",
@@ -31,3 +32,4 @@
     "node_modules"
   ]
 }
+```
