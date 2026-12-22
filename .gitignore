@@ -3,4 +3,4 @@ firebase-service-account.json
 public
 google-services.json
 GoogleService-Info.plist
-config.bat
+.env*
